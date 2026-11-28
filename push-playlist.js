@@ -6,14 +6,14 @@ import { google } from 'googleapis';
 const { Pool } = pg;
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
-const countryCode = (process.argv[2] || '').toUpperCase();
+const targetFilter = (process.argv[2] || '').toUpperCase();
 const playlistTitle = process.argv[3];
-const limitSongs = parseInt(process.argv[4] || '180', 10);
-const manualPlaylistId = process.argv[5] || null;
+const manualPlaylistId = process.argv[4] || null;
 
-if (!countryCode || !playlistTitle) {
-  console.error('Cara pakai: node push-playlist.js <KODE_NEGARA> "<JUDUL_PLAYLIST>" [MAX_LAGU]');
-  console.error('Contoh:    node push-playlist.js ID "Lagu Indonesia Pilihan" 180');
+if (!targetFilter || !playlistTitle) {
+  console.error('Cara pakai: node push-playlist.js <KODE_NEGARA | INTL> "<JUDUL_PLAYLIST>"');
+  console.error('Contoh ID:   node push-playlist.js ID "Lagu Indonesia Pilihan"');
+  console.error('Contoh INTL: node push-playlist.js INTL "Internasional Pilihan"');
   process.exit(1);
 }
 
@@ -28,7 +28,6 @@ oauth2Client.setCredentials(tokens);
 
 const youtube = google.youtube({ version: 'v3', auth: oauth2Client });
 
-// Cari otomatis apakah playlist dengan judul yang sama sudah ada di akun YouTube kamu
 async function findPlaylistByTitle(title) {
   let nextPageToken = undefined;
   do {
@@ -36,7 +35,7 @@ async function findPlaylistByTitle(title) {
       part: ['snippet'],
       mine: true,
       maxResults: 50,
-      pageToken: nextPageToken,
+      pageToken: nextPageToken
     });
 
     const match = (res.data.items || []).find(
@@ -50,7 +49,6 @@ async function findPlaylistByTitle(title) {
   return null;
 }
 
-// Ambil semua videoId yang sudah ada di dalam playlist YouTube
 async function getExistingVideoIds(playlistId) {
   const existingIds = new Set();
   let nextPageToken = undefined;
@@ -60,7 +58,7 @@ async function getExistingVideoIds(playlistId) {
       part: ['contentDetails'],
       playlistId,
       maxResults: 50,
-      pageToken: nextPageToken,
+      pageToken: nextPageToken
     });
 
     for (const item of res.data.items || []) {
@@ -75,7 +73,6 @@ async function getExistingVideoIds(playlistId) {
   return existingIds;
 }
 
-// Helper insert dengan auto-retry untuk error sementara ("The operation was aborted")
 async function insertWithRetry(playlistId, videoId, maxRetries = 3) {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
@@ -86,10 +83,10 @@ async function insertWithRetry(playlistId, videoId, maxRetries = 3) {
             playlistId,
             resourceId: {
               kind: 'youtube#video',
-              videoId,
-            },
-          },
-        },
+              videoId
+            }
+          }
+        }
       });
       return;
     } catch (err) {
@@ -117,50 +114,57 @@ async function run() {
       ADD COLUMN IF NOT EXISTS is_playlist_synced BOOLEAN DEFAULT FALSE;
     `);
 
-    const res = await client.query(
-      `SELECT id, title, youtube_video_id 
-       FROM songs 
-       WHERE country_code = $1 
-         AND youtube_video_id IS NOT NULL 
-         AND is_playlist_synced = FALSE
-         AND status != 'NOT_FOUND'
-       ORDER BY id ASC
-       LIMIT $2`,
-      [countryCode, limitSongs]
-    );
+    const isInternational = targetFilter === 'INTL' || targetFilter === '!ID';
+
+    // Jika INTL: ambil semua lagu selain ID (dan bukan NULL/UNKNOWN)
+    // Jika kode negara spesifik (misal ID, KR, US): ambil sesuai kode negara tersebut
+    const querySql = isInternational
+      ? `SELECT id, title, country_code, youtube_video_id 
+         FROM songs 
+         WHERE country_code IS NOT NULL 
+           AND country_code NOT IN ('ID', 'UNKNOWN')
+           AND youtube_video_id IS NOT NULL 
+           AND is_playlist_synced = FALSE
+           AND status != 'NOT_FOUND'
+         ORDER BY id ASC`
+      : `SELECT id, title, country_code, youtube_video_id 
+         FROM songs 
+         WHERE country_code = $1 
+           AND youtube_video_id IS NOT NULL 
+           AND is_playlist_synced = FALSE
+           AND status != 'NOT_FOUND'
+         ORDER BY id ASC`;
+
+    const queryParams = isInternational ? [] : [targetFilter];
+    const res = await client.query(querySql, queryParams);
 
     if (res.rows.length === 0) {
-      console.log(`Tidak ada lagu tersisa untuk negara ${countryCode}.`);
+      console.log(`Tidak ada lagu tersisa untuk filter ${targetFilter}.`);
       return;
     }
 
-    // Gunakan ID manual jika diisi, atau cari otomatis berdasarkan judul playlist
+    console.log(`Ditemukan ${res.rows.length} lagu (${targetFilter}) yang siap dimasukkan.`);
+
     let playlistId = manualPlaylistId || (await findPlaylistByTitle(playlistTitle));
 
     if (!playlistId) {
-      console.log(
-        `Membuat playlist baru "${playlistTitle}" di YouTube untuk ${res.rows.length} lagu...`
-      );
+      console.log(`Membuat playlist baru "${playlistTitle}" di YouTube...`);
       const plRes = await youtube.playlists.insert({
         part: ['snippet', 'status'],
         requestBody: {
           snippet: {
             title: playlistTitle,
-            description: `Auto-generated playlist (${countryCode}) from Neon DB`,
+            description: `Auto-generated playlist (${targetFilter}) from Neon DB`
           },
           status: {
-            privacyStatus: 'unlisted',
-          },
-        },
+            privacyStatus: 'unlisted'
+          }
+        }
       });
       playlistId = plRes.data.id;
-      console.log(
-        `Playlist berhasil dibuat! Link: https://music.youtube.com/playlist?list=${playlistId}\n`
-      );
+      console.log(`Playlist berhasil dibuat! Link: https://music.youtube.com/playlist?list=${playlistId}\n`);
     } else {
-      console.log(
-        `Melanjutkan ke playlist existing "${playlistTitle}": https://music.youtube.com/playlist?list=${playlistId}\n`
-      );
+      console.log(`Melanjutkan ke playlist existing "${playlistTitle}": https://music.youtube.com/playlist?list=${playlistId}\n`);
     }
 
     const existingVideoIds = await getExistingVideoIds(playlistId);
@@ -186,34 +190,28 @@ async function run() {
         await client.query(`UPDATE songs SET is_playlist_synced = TRUE WHERE id = $1`, [song.id]);
         existingVideoIds.add(song.youtube_video_id);
         added++;
-        console.log(`[${added}/${res.rows.length}] Masuk: ${song.title}`);
+        console.log(`[${added}/${res.rows.length}] [${song.country_code}] Masuk: ${song.title}`);
 
         await new Promise((r) => setTimeout(r, 1200));
       } catch (err) {
         const msg = err.message || '';
+        if (msg.toLowerCase().includes('quota')) {
+          console.log('\nKuota harian YouTube API habis. Jalankan lagi setelah kuota reset (pukul 15:00 WIB) untuk melanjutkan sisanya.');
+          break;
+        }
+
         if (msg.includes('Video not found') || msg.includes('forbidden')) {
           await client.query(`UPDATE songs SET status = 'NOT_FOUND' WHERE id = $1`, [song.id]);
           notFoundCount++;
-          console.warn(
-            ` -> [Dihapus/Private] "${song.title}" (${song.youtube_video_id}) ditandai NOT_FOUND.`
-          );
+          console.warn(` -> [Dihapus/Private] "${song.title}" (${song.youtube_video_id}) ditandai NOT_FOUND.`);
         } else {
           failedCount++;
           console.error(` -> [Gagal Sementara] "${song.title}": ${msg}`);
         }
-
-        if (msg.includes('quotaExceeded')) {
-          console.log(
-            '\nKuota harian YouTube API habis. Jalankan lagi besok untuk melanjutkan sisanya.'
-          );
-          break;
-        }
       }
     }
 
-    console.log(
-      `\nRingkasan: ${added} baru masuk | ${skippedExisting} sudah ada di playlist | ${notFoundCount} hilang/private | ${failedCount} gagal sementara.`
-    );
+    console.log(`\nRingkasan: ${added} baru masuk | ${skippedExisting} sudah ada di playlist | ${notFoundCount} hilang/private | ${failedCount} gagal sementara.`);
   } finally {
     client.release();
     await pool.end();

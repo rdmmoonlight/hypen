@@ -12,3 +12,12 @@ node auth-yt.js
 
 klasifikasi url
 node classify.js
+
+Jalankan di terminal untuk memasukkan semua lagu non-Indonesia ke playlist Internasional Pilihan:
+
+Bash
+node push-playlist.js INTL "Internasional Pilihan"
+Dan jika masih ada sisa lagu Indonesia yang belum masuk, tetap bisa dijalankan dengan:
+
+Bash
+node push-playlist.js ID "Lagu Indonesia Pilihan"
