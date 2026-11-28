@@ -77,7 +77,7 @@ async function extractPlaylist(client, playlistUrl, index, total) {
     const res = await client.query(
       `INSERT INTO songs (title, artist, cover_url, duration_seconds, youtube_video_id)
        VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (youtube_video_id) WHERE youtube_video_id IS NOT NULL DO NOTHING`,
+       ON CONFLICT DO NOTHING`,
       [title, artist, coverUrl, durationSeconds, youtubeVideoId]
     );
 
